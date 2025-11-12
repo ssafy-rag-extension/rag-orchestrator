@@ -62,7 +62,6 @@ def _calc_pct(processed: Optional[int], total: Optional[int], status: Optional[s
         return None
 
 
-FILE_RUN_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60
 RUN_META_SCAN_BATCH = 200
 
 
@@ -79,36 +78,36 @@ def _normalize_file_no(file_no: Optional[str]) -> Optional[str]:
     return cleaned
 
 
-async def _cache_run_id_for_file(redis, normalized_file_no: str, run_id: str) -> None:
-    if not normalized_file_no or not run_id:
-        return
-    cache_key = f"ingest:file:{normalized_file_no}:run"
-    try:
-        await redis.set(cache_key, run_id, ex=FILE_RUN_CACHE_TTL_SECONDS)
-    except Exception:
-        logger.debug("Failed to cache runId for file %s", normalized_file_no)
-
-
-async def _resolve_run_id_for_file(redis, normalized_file_no: str) -> Optional[str]:
+async def _resolve_run_id_for_file(redis, normalized_file_no: str, raw_file_no: Optional[str] = None) -> Optional[str]:
     if not normalized_file_no:
         return None
-    # 1) Try new latest runId key (no SCAN needed)
-    latest_key = f"ingest:file:{normalized_file_no}:latest_run_id"
-    try:
-        latest = await redis.get(latest_key)
-        if latest:
-            return latest
-    except Exception:
-        logger.debug("Failed to read latest runId key for file %s", normalized_file_no)
+    latest_key_candidates: list[str] = []
+    seen_keys = set()
 
-    # 2) Fallback to previous simple cache key
-    cache_key = f"ingest:file:{normalized_file_no}:run"
-    try:
-        cached = await redis.get(cache_key)
-        if cached:
-            return cached
-    except Exception:
-        logger.debug("Failed to read runId cache for file %s", normalized_file_no)
+    def _add_latest_candidate(number: Optional[str]) -> None:
+        if not number:
+            return
+        key = f"ingest:file:{number}:latest_run_id"
+        if key in seen_keys:
+            return
+        seen_keys.add(key)
+        latest_key_candidates.append(key)
+
+    _add_latest_candidate(normalized_file_no)
+    if raw_file_no:
+        clean_raw = raw_file_no.strip()
+        lower_raw = clean_raw.lower()
+        _add_latest_candidate(lower_raw)
+        _add_latest_candidate(clean_raw)
+
+    # 1) Try new latest runId key(s) (no SCAN needed)
+    for latest_key in latest_key_candidates:
+        try:
+            latest = await redis.get(latest_key)
+            if latest:
+                return latest
+        except Exception:
+            logger.debug("Failed to read latest runId key for file %s", latest_key)
 
     return None
 
@@ -205,7 +204,7 @@ class IngestProgressService:
             ts_ms = ev.ts or int(datetime.now(timezone.utc).timestamp() * 1000)
 
             if not run_id and normalized_file_no:
-                run_id = await _resolve_run_id_for_file(redis, normalized_file_no)
+                run_id = await _resolve_run_id_for_file(redis, normalized_file_no, file_no_raw)
 
             if not run_id:
                 raise HTTPException(
@@ -213,8 +212,6 @@ class IngestProgressService:
                     detail="runId is required (or provide a fileNo that can be resolved to an existing run)",
                 )
 
-            if normalized_file_no and run_id:
-                await _cache_run_id_for_file(redis, normalized_file_no, run_id)
             if not step:
                 raise HTTPException(status_code=400, detail="currentStep is required and must be valid")
 
