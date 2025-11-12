@@ -13,10 +13,29 @@ _client: Optional[Redis] = None
 def get_redis_client() -> Redis:
     global _client
     if _client is None:
-        if not getattr(settings, "redis_url", None):
-            raise RuntimeError("Redis settings are not configured (redis_url)")
+        redis_url = getattr(settings, "redis_url", None)
+
+        host = getattr(settings, "redis_host", None)
+        port = getattr(settings, "redis_port", None)
+        username = getattr(settings, "redis_username", None)
+        password = getattr(settings, "redis_password", None)
+
+        if not host or not port:
+            raise RuntimeError("Redis settings are not configured (host/port)")
+
+        auth_part = ""
+        if username and password:
+            auth_part = f"{username}:{password}@"
+        elif password:
+            auth_part = f":{password}@"
+        elif username:
+            # Treat provided username as password when password is absent (common misnaming)
+            auth_part = f":{username}@"
+
+        redis_url = f"redis://{auth_part}{host}:{port}"
+
         _client = Redis.from_url(
-            settings.redis_url, decode_responses=True, db=getattr(settings, "redis_db", 1)
+            redis_url, decode_responses=True, db=getattr(settings, "redis_db", 1)
         )
     return _client
 
