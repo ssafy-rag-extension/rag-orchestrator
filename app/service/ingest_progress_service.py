@@ -62,6 +62,67 @@ def _calc_pct(processed: Optional[int], total: Optional[int], status: Optional[s
         return None
 
 
+FILE_RUN_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60
+RUN_META_SCAN_BATCH = 200
+
+
+def _normalize_file_no(file_no: Optional[str]) -> Optional[str]:
+    if not file_no:
+        return None
+    cleaned = file_no.replace("-", "").strip().lower()
+    if len(cleaned) != 32:
+        return None
+    try:
+        bytes.fromhex(cleaned)
+    except ValueError:
+        return None
+    return cleaned
+
+
+async def _cache_run_id_for_file(redis, normalized_file_no: str, run_id: str) -> None:
+    if not normalized_file_no or not run_id:
+        return
+    cache_key = f"ingest:file:{normalized_file_no}:run"
+    try:
+        await redis.set(cache_key, run_id, ex=FILE_RUN_CACHE_TTL_SECONDS)
+    except Exception:
+        logger.debug("Failed to cache runId for file %s", normalized_file_no)
+
+
+async def _resolve_run_id_for_file(redis, normalized_file_no: str) -> Optional[str]:
+    if not normalized_file_no:
+        return None
+    cache_key = f"ingest:file:{normalized_file_no}:run"
+    try:
+        cached = await redis.get(cache_key)
+        if cached:
+            return cached
+    except Exception:
+        logger.debug("Failed to read runId cache for file %s", normalized_file_no)
+
+    cursor = 0
+    while True:
+        cursor, keys = await redis.scan(cursor=cursor, match="ingest:run:*:meta", count=RUN_META_SCAN_BATCH)
+        cursor = int(cursor)
+        for meta_key in keys:
+            try:
+                meta_file_no = await redis.hget(meta_key, "fileNo")
+            except Exception:
+                continue
+            if not meta_file_no:
+                continue
+            if _normalize_file_no(meta_file_no) == normalized_file_no:
+                parts = meta_key.split(":")
+                if len(parts) >= 3:
+                    run_id = parts[2]
+                    await _cache_run_id_for_file(redis, normalized_file_no, run_id)
+                    return run_id
+        if cursor == 0:
+            break
+
+    return None
+
+
 async def _aggregate_from_events(redis, run_id: str) -> dict:
     key = f"ingest:run:{run_id}:events"
     rows = await redis.xrevrange(key, count=STREAM_MAXLEN_PER_RUN)
@@ -144,6 +205,8 @@ class IngestProgressService:
         try:
             redis = get_redis_client()
 
+            file_no_raw = (ev.fileNo or "").strip()
+            normalized_file_no = _normalize_file_no(file_no_raw)
             run_id = (ev.runId or "").strip()
             step = _normalize_step(ev.currentStep)
             status = _normalize_status(ev.status)
@@ -151,8 +214,17 @@ class IngestProgressService:
             event_type = ev.eventType or _infer_event_type(status)
             ts_ms = ev.ts or int(datetime.now(timezone.utc).timestamp() * 1000)
 
+            if not run_id and normalized_file_no:
+                run_id = await _resolve_run_id_for_file(redis, normalized_file_no)
+
             if not run_id:
-                raise HTTPException(status_code=400, detail="runId is required")
+                raise HTTPException(
+                    status_code=400,
+                    detail="runId is required (or provide a fileNo that can be resolved to an existing run)",
+                )
+
+            if normalized_file_no and run_id:
+                await _cache_run_id_for_file(redis, normalized_file_no, run_id)
             if not step:
                 raise HTTPException(status_code=400, detail="currentStep is required and must be valid")
 
@@ -160,7 +232,7 @@ class IngestProgressService:
                 "eventType": event_type,
                 "runId": run_id,
                 "userId": user_id or "",
-                "fileNo": ev.fileNo or "",
+                "fileNo": file_no_raw,
                 "currentStep": step,
                 "status": status or "",
                 "processed": str(ev.processed) if ev.processed is not None else "",
@@ -207,8 +279,8 @@ class IngestProgressService:
                 }
                 if user_id:
                     mapping["userId"] = user_id
-                if ev.fileNo:
-                    mapping["fileNo"] = ev.fileNo
+                if file_no_raw:
+                    mapping["fileNo"] = file_no_raw
                 await redis.hset(meta_key, mapping=mapping)
 
                 derived_fields = dict(fields)
@@ -234,7 +306,7 @@ class IngestProgressService:
                     "eventType": run_event_type,
                     "runId": run_id,
                     "userId": fin_user_id or "",
-                    "fileNo": ev.fileNo or "",
+                    "fileNo": file_no_raw,
                     "currentStep": agg["current_step"] or step,
                     "status": agg["run_status"],
                     "processed": str(ev.processed) if ev.processed is not None else "",
