@@ -110,27 +110,6 @@ async def _resolve_run_id_for_file(redis, normalized_file_no: str) -> Optional[s
     except Exception:
         logger.debug("Failed to read runId cache for file %s", normalized_file_no)
 
-    # 3) As a last resort, scan meta keys (kept for backward compatibility)
-    cursor = 0
-    while True:
-        cursor, keys = await redis.scan(cursor=cursor, match="ingest:run:*:meta", count=RUN_META_SCAN_BATCH)
-        cursor = int(cursor)
-        for meta_key in keys:
-            try:
-                meta_file_no = await redis.hget(meta_key, "fileNo")
-            except Exception:
-                continue
-            if not meta_file_no:
-                continue
-            if _normalize_file_no(meta_file_no) == normalized_file_no:
-                parts = meta_key.split(":")
-                if len(parts) >= 3:
-                    run_id = parts[2]
-                    await _cache_run_id_for_file(redis, normalized_file_no, run_id)
-                    return run_id
-        if cursor == 0:
-            break
-
     return None
 
 
