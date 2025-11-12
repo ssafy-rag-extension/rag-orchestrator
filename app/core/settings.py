@@ -40,6 +40,7 @@ class Settings(BaseSettings):
         return f"mysql+aiomysql://{self.db_username}:{self.db_password}@{self.db_host}:{self.db_port}/hebees-test"
 
     # Redis 설정
+    redis_url: Optional[str] = None
     redis_host: str = "database-redis"
     redis_port: int = 6379
     redis_username: Optional[str] = None
