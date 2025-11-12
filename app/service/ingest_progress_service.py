@@ -92,6 +92,16 @@ async def _cache_run_id_for_file(redis, normalized_file_no: str, run_id: str) ->
 async def _resolve_run_id_for_file(redis, normalized_file_no: str) -> Optional[str]:
     if not normalized_file_no:
         return None
+    # 1) Try new latest runId key (no SCAN needed)
+    latest_key = f"ingest:file:{normalized_file_no}:latest_run_id"
+    try:
+        latest = await redis.get(latest_key)
+        if latest:
+            return latest
+    except Exception:
+        logger.debug("Failed to read latest runId key for file %s", normalized_file_no)
+
+    # 2) Fallback to previous simple cache key
     cache_key = f"ingest:file:{normalized_file_no}:run"
     try:
         cached = await redis.get(cache_key)
@@ -100,6 +110,7 @@ async def _resolve_run_id_for_file(redis, normalized_file_no: str) -> Optional[s
     except Exception:
         logger.debug("Failed to read runId cache for file %s", normalized_file_no)
 
+    # 3) As a last resort, scan meta keys (kept for backward compatibility)
     cursor = 0
     while True:
         cursor, keys = await redis.scan(cursor=cursor, match="ingest:run:*:meta", count=RUN_META_SCAN_BATCH)
