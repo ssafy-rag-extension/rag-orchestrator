@@ -10,14 +10,14 @@ from app.schemas.request.ingestProgressEvent import IngestProgressEvent
 
 
 # Progress aggregation config (weights sum to 1.0)
-STEP_ORDER = ["UPLOAD", "EXTRACTION", "EMBEDDING", "VECTOR_STORE"]
+# CHUNKING is excluded from overall calculation
+STEP_ORDER = ["UPLOAD", "EXTRACTION" , "EMBEDDING", "VECTOR_STORE"]
 STEP_WEIGHTS = {
-    "UPLOAD": 0.20,
-    "EXTRACTION": 0.30,
-    "EMBEDDING": 0.40,
+    "UPLOAD": 0.20,     
+    "EXTRACTION": 0.30,  
+    "EMBEDDING": 0.44,    
     "VECTOR_STORE": 0.10,
 }
-
 # Stream trimming
 STREAM_MAXLEN_GLOBAL = 20000
 STREAM_MAXLEN_PER_RUN = 500
@@ -154,6 +154,7 @@ async def _aggregate_from_events(redis, run_id: str) -> dict:
         if st["status"] == "FAILED":
             completed_any_failed = True
 
+    # Calculate overall percentage (CHUNKING is excluded as its weight is 0.0)
     overall = 0.0
     for step in STEP_ORDER:
         overall += STEP_WEIGHTS[step] * (per_step_pct[step] / 100.0)
@@ -171,6 +172,8 @@ async def _aggregate_from_events(redis, run_id: str) -> dict:
         run_status = "FAILED"
     elif all(per_step_pct[s] >= 100.0 for s in STEP_ORDER):
         run_status = "COMPLETED"
+        # Ensure overall_pct is 100.0 when all steps are completed
+        overall_pct = 100.0
     elif any(per_step_pct[s] > 0.0 for s in STEP_ORDER):
         run_status = "RUNNING"
     else:
@@ -228,8 +231,8 @@ class IngestProgressService:
 
             per_run_key = f"ingest:run:{run_id}:events"
             global_key = "ingest:progress"
+            # Add to per-run stream (for aggregation)
             await redis.xadd(per_run_key, fields, maxlen=STREAM_MAXLEN_PER_RUN, approximate=True)
-            await redis.xadd(global_key, fields, maxlen=STREAM_MAXLEN_GLOBAL, approximate=True)
 
             agg = await _aggregate_from_events(redis, run_id)
 
@@ -246,13 +249,26 @@ class IngestProgressService:
             except Exception:
                 prev = {}
 
-            new_overall = max(prev_overall or 0.0, agg["overall_pct"]) if prev_overall is not None else agg["overall_pct"]
+            # Always use the aggregated overall_pct (don't use max with prev to allow decreases)
+            # Ensure COMPLETED status shows 100% overall
+            new_overall = 100.0 if agg["run_status"] == "COMPLETED" else agg["overall_pct"]
             delta = (new_overall - (prev_overall or 0.0)) if prev_overall is not None else new_overall
             should_write = (
                 abs(delta) >= DEBOUNCE_DELTA_PCT
                 or (prev_current_step or "") != (agg["current_step"] or "")
                 or (prev_status or "") != (agg["run_status"] or "")
             )
+
+            # Always add overallPct and progressPct to the stream event for SSE
+            fields_with_progress = dict(fields)
+            fields_with_progress.update(
+                {
+                    "progressPct": f"{agg['current_step_pct']:.6f}",
+                    "overallPct": f"{new_overall:.6f}",
+                }
+            )
+            # Update the global stream with progress fields
+            await redis.xadd(global_key, fields_with_progress, maxlen=STREAM_MAXLEN_GLOBAL, approximate=True)
 
             if should_write:
                 updated_at = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).isoformat()
@@ -269,15 +285,6 @@ class IngestProgressService:
                     mapping["fileNo"] = file_no_raw
                 await redis.hset(meta_key, mapping=mapping)
 
-                derived_fields = dict(fields)
-                derived_fields.update(
-                    {
-                        "progressPct": f"{agg['current_step_pct']:.6f}",
-                        "overallPct": f"{new_overall:.6f}",
-                    }
-                )
-                await redis.xadd(global_key, derived_fields, maxlen=STREAM_MAXLEN_GLOBAL, approximate=True)
-
             if agg["run_status"] in ("COMPLETED", "FAILED"):
                 fin_user_id = user_id
                 if not fin_user_id:
@@ -288,6 +295,7 @@ class IngestProgressService:
                     await redis.srem(f"ingest:user:{fin_user_id}:runs", run_id)
 
                 run_event_type = "RUN_COMPLETED" if agg["run_status"] == "COMPLETED" else "RUN_FAILED"
+                # new_overall is already 100.0 for COMPLETED status (set above)
                 run_fields = {
                     "eventType": run_event_type,
                     "runId": run_id,
@@ -298,7 +306,7 @@ class IngestProgressService:
                     "processed": str(ev.processed) if ev.processed is not None else "",
                     "total": str(ev.total) if ev.total is not None else "",
                     "progressPct": f"{agg['current_step_pct']:.6f}",
-                    "overallPct": f"{max(100.0, new_overall) if agg['run_status']=='COMPLETED' else new_overall:.6f}",
+                    "overallPct": f"{new_overall:.6f}",
                     "ts": str(ts_ms),
                 }
                 await redis.xadd(global_key, run_fields, maxlen=STREAM_MAXLEN_GLOBAL, approximate=True)
