@@ -199,6 +199,8 @@ async def _aggregate_from_events(
         run_status = "COMPLETED"
         # Ensure overall_pct is 100.0 when all steps are completed
         overall_pct = 100.0
+        # When run is completed, force current_step to the last step
+        current_step = STEP_ORDER[-1]
     elif any(per_step_pct[s] > 0.0 for s in STEP_ORDER):
         run_status = "RUNNING"
     else:
