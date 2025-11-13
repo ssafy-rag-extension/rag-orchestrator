@@ -124,21 +124,39 @@ async def _aggregate_from_events(
     step_state = {s: {"processed": None, "total": None, "status": None, "ts": None} for s in STEP_ORDER}
 
     for _id, fields in rows:
-        step = _normalize_step(fields.get("currentStep")) if isinstance(fields, dict) else None
+        # Support multiple producer schemas: prefer new keys, fall back to legacy
+        step_key = None
+        status_key = None
+        processed_key = None
+        total_key = None
+        ts_key = None
+
+        if isinstance(fields, dict):
+            # Step: prefer 'currentStep', fallback to 'step'
+            step_key = "currentStep" if "currentStep" in fields else ("step" if "step" in fields else None)
+            # Status stays consistent but guard anyway
+            status_key = "status" if "status" in fields else None
+            # Processed/total may vary in presence
+            processed_key = "processed" if "processed" in fields else None
+            total_key = "total" if "total" in fields else None
+            # Timestamp key
+            ts_key = "ts" if "ts" in fields else ("timestamp" if "timestamp" in fields else None)
+
+        step = _normalize_step(fields.get(step_key)) if (isinstance(fields, dict) and step_key) else None
         if not step:
             continue
         try:
-            processed = int(fields.get("processed")) if fields.get("processed") is not None else None
+            processed = int(fields.get(processed_key)) if (processed_key and fields.get(processed_key) is not None) else None
         except Exception:
             processed = None
         try:
-            total = int(fields.get("total")) if fields.get("total") is not None else None
+            total = int(fields.get(total_key)) if (total_key and fields.get(total_key) is not None) else None
         except Exception:
             total = None
-        status = _normalize_status(fields.get("status")) if isinstance(fields, dict) else None
+        status = _normalize_status(fields.get(status_key)) if (isinstance(fields, dict) and status_key) else None
         ts = None
         try:
-            ts = int(fields.get("ts")) if fields.get("ts") is not None else None
+            ts = int(fields.get(ts_key)) if (ts_key and fields.get(ts_key) is not None) else None
         except Exception:
             ts = None
 
