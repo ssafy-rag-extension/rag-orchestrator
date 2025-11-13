@@ -16,7 +16,7 @@ STEP_ORDER = ["UPLOAD", "EXTRACTION" , "EMBEDDING", "VECTOR_STORE"]
 STEP_WEIGHTS = {
     "UPLOAD": 0.20,     
     "EXTRACTION": 0.30,  
-    "EMBEDDING": 0.44,    
+    "EMBEDDING": 0.40,    
     "VECTOR_STORE": 0.10,
 }
 # Stream trimming
