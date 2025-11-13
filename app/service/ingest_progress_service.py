@@ -10,11 +10,10 @@ from app.schemas.request.ingestProgressEvent import IngestProgressEvent
 
 
 # Progress aggregation config (weights sum to 1.0)
-STEP_ORDER = ["UPLOAD", "EXTRACTION", "CHUNKING", "EMBEDDING", "VECTOR_STORE"]
+STEP_ORDER = ["UPLOAD", "EXTRACTION", "EMBEDDING", "VECTOR_STORE"]
 STEP_WEIGHTS = {
     "UPLOAD": 0.20,
-    "EXTRACTION": 0.20,
-    "CHUNKING": 0.10,
+    "EXTRACTION": 0.30,
     "EMBEDDING": 0.40,
     "VECTOR_STORE": 0.10,
 }
