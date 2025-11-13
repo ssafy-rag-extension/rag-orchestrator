@@ -112,9 +112,15 @@ async def _resolve_run_id_for_file(redis, normalized_file_no: str, raw_file_no: 
     return None
 
 
-async def _aggregate_from_events(redis, run_id: str) -> dict:
+async def _aggregate_from_events(
+    redis,
+    run_id: str,
+    pending_event: Optional[Dict[str, Any]] = None,
+) -> dict:
     key = f"ingest:run:{run_id}:events"
     rows = await redis.xrevrange(key, count=STREAM_MAXLEN_PER_RUN)
+    if pending_event:
+        rows.insert(0, ("pending", pending_event))
     step_state = {s: {"processed": None, "total": None, "status": None, "ts": None} for s in STEP_ORDER}
 
     for _id, fields in rows:
@@ -232,10 +238,7 @@ class IngestProgressService:
 
             per_run_key = f"ingest:run:{run_id}:events"
             global_key = "ingest:progress"
-            # Add to per-run stream (for aggregation)
-            await redis.xadd(per_run_key, fields, maxlen=STREAM_MAXLEN_PER_RUN, approximate=True)
-
-            agg = await _aggregate_from_events(redis, run_id)
+            agg = await _aggregate_from_events(redis, run_id, pending_event=fields)
 
             meta_key = f"ingest:run:{run_id}:meta"
             prev_overall = None
@@ -268,6 +271,8 @@ class IngestProgressService:
                     "overallPct": f"{new_overall:.6f}",
                 }
             )
+            # Add to per-run stream (with progress fields included)
+            await redis.xadd(per_run_key, fields_with_progress, maxlen=STREAM_MAXLEN_PER_RUN, approximate=True)
             # Update the global stream with progress fields
             await redis.xadd(global_key, fields_with_progress, maxlen=STREAM_MAXLEN_GLOBAL, approximate=True)
 
