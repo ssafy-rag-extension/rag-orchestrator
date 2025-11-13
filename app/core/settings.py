@@ -70,7 +70,7 @@ class Settings(BaseSettings):
 
     # Ingest progress TTL (seconds) - completed runs expire after this time
     # 0 or negative disables TTL
-    ingest_completed_ttl_sec: int = 60  # 7 days (default)
+    ingest_completed_ttl_sec: int = 60  # 1 minute
 
     model_config = SettingsConfigDict(
         env_file=BASE_DIR / ".env",
