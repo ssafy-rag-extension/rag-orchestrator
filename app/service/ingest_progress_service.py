@@ -6,6 +6,7 @@ from loguru import logger
 from fastapi import HTTPException
 
 from app.core.redis_client import get_redis_client
+from app.core.settings import settings
 from app.schemas.request.ingestProgressEvent import IngestProgressEvent
 
 
@@ -293,6 +294,22 @@ class IngestProgressService:
 
                 if fin_user_id:
                     await redis.srem(f"ingest:user:{fin_user_id}:runs", run_id)
+
+                # Set expire on completed/failed run data
+                ttl_sec = getattr(settings, "ingest_completed_ttl_sec", 0)
+                if ttl_sec > 0:
+                    # Expire meta hash
+                    await redis.expire(meta_key, ttl_sec)
+                    # Expire per-run events stream
+                    await redis.expire(per_run_key, ttl_sec)
+                    # Expire file latest runId key if fileNo exists
+                    if file_no_raw:
+                        file_latest_key = f"ingest:file:{file_no_raw}:latest_run_id"
+                        await redis.expire(file_latest_key, ttl_sec)
+                    logger.debug(
+                        f"Set expire on completed run - runId={run_id}, ttl={ttl_sec}s, "
+                        f"keys=[{meta_key}, {per_run_key}]"
+                    )
 
                 run_event_type = "RUN_COMPLETED" if agg["run_status"] == "COMPLETED" else "RUN_FAILED"
                 # new_overall is already 100.0 for COMPLETED status (set above)
