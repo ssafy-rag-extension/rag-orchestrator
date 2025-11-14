@@ -52,11 +52,15 @@ def _infer_event_type(status: Optional[str]) -> str:
 
 def _calc_pct(processed: Optional[int], total: Optional[int], status: Optional[str]) -> Optional[float]:
     try:
+        # If the producer reports the step as COMPLETED, treat it as 100%
+        # even if processed/total are slightly inconsistent (off‑by‑one, etc.).
+        # This ensures that overallPct can reach 100 when all steps are completed.
+        if status == "COMPLETED":
+            return 100.0
+
         if total and total > 0 and processed is not None:
             pct = max(0.0, min(100.0, 100.0 * (float(processed) / float(total))))
             return pct
-        if status == "COMPLETED":
-            return 100.0
         return 0.0
     except Exception:
         return None
