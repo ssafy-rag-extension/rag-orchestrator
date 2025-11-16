@@ -325,9 +325,9 @@ class IngestProgressService:
                     await redis.srem(f"ingest:user:{fin_user_id}:runs", run_id)
 
                     # 유저 단위 summary 진행률 업데이트 (completed +1)
-                    # - 마지막 단계 VECTOR_STORE 가 COMPLETED 또는 FAILED 되었을 때만 카운트
+                    # - run_status 가 COMPLETED 또는 FAILED 로 확정된 경우에만 카운트
                     # - run 당 한 번만 증가하도록 run meta 의 플래그로 보호
-                    if step == "VECTOR_STORE" and status in ("COMPLETED", "FAILED"):
+                    if agg["run_status"] in ("COMPLETED", "FAILED"):
                         try:
                             # 이미 summary에 반영된 run 인지 확인
                             already_counted = await redis.hget(meta_key, "summaryCounted")
@@ -364,7 +364,8 @@ class IngestProgressService:
                                     total_summary = prev_total if prev_total > 0 else 1
                                     completed_summary = prev_completed + 1 if prev_total > 0 else 1
 
-                                if status == "COMPLETED":
+                                # run 의 최종 상태에 따라 성공/실패 카운트
+                                if agg["run_status"] == "COMPLETED":
                                     success_summary = prev_success + 1
                                     failed_summary = prev_failed
                                 else:
